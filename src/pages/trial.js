@@ -1,9 +1,17 @@
 import { initScrollReveal } from '../components/animations.js';
 import * as XLSX from 'xlsx';
 import Papa from 'papaparse';
+import {
+  signUp, logIn, logOutUser, onAuthChange,
+  getUserProfile, updateUserProfile, deductCredit,
+  saveReport, getUserReports
+} from '../firebase.js';
 
 let appState = {
-  step: 1,
+  user: null,
+  userProfile: null,
+  reports: [],
+  step: 'loading',
   userData: {
     name: '',
     businessName: '',
@@ -18,31 +26,12 @@ let appState = {
     area: ''
   },
   data: [],
-  analytics: null
+  analytics: null,
+  fileName: '',
+  authMode: 'login',
+  authError: '',
+  authLoading: false
 };
-
-// ===== LOCAL STORAGE SIMULATION =====
-function loadStateFromStorage() {
-  try {
-    const saved = localStorage.getItem('driplytics_onboarding');
-    if (saved) {
-      const parsed = JSON.parse(saved);
-      if (parsed.userData) appState.userData = { ...appState.userData, ...parsed.userData };
-      if (parsed.businessContext) appState.businessContext = { ...appState.businessContext, ...parsed.businessContext };
-    }
-  } catch(e) {
-    console.error('Could not load saved data', e);
-  }
-}
-
-function saveStateToStorage() {
-  try {
-    localStorage.setItem('driplytics_onboarding', JSON.stringify({
-      userData: appState.userData,
-      businessContext: appState.businessContext
-    }));
-  } catch(e) {}
-}
 
 // ===== SAMPLE DATA GENERATOR =====
 function generateSampleData() {
@@ -161,27 +150,184 @@ function formatCurrency(val) {
 
 function updateAppDOM() {
   const container = document.getElementById('trial-container');
-  if (container) {
-    if (appState.step <= 3) {
-      container.innerHTML = `
-        <section class="section">
-          <div class="container step-container">
-            ${renderProgressBar()}
-            <div class="glass-card onboarding-card step-content">
-              ${appState.step === 1 ? renderStep1() : appState.step === 2 ? renderStep2() : renderStep3()}
+  if (!container) return;
+
+  if (appState.step === 'loading') {
+    container.innerHTML = renderLoadingScreen();
+  } else if (appState.step === 'auth') {
+    container.innerHTML = renderAuthScreen();
+  } else if (appState.step === 'reports') {
+    container.innerHTML = renderReportsDashboard();
+  } else if (appState.step <= 3) {
+    container.innerHTML = `
+      <section class="section">
+        <div class="container step-container">
+          ${renderProgressBar()}
+          <div class="glass-card onboarding-card step-content">
+            ${appState.step === 1 ? renderStep1() : appState.step === 2 ? renderStep2() : renderStep3()}
+          </div>
+        </div>
+      </section>
+    `;
+  } else if (appState.step === 4) {
+    container.innerHTML = renderProcessingView();
+    if (!appState.isRealProcessing) {
+      simulateProcessing();
+    }
+  } else if (appState.step === 5) {
+    container.innerHTML = renderDashboardPreview();
+  }
+  attachEventListeners();
+  initScrollReveal();
+}
+
+// ===== LOADING SCREEN =====
+function renderLoadingScreen() {
+  return `
+    <section class="section" style="min-height: 60vh; display: flex; align-items: center; justify-content: center;">
+      <div style="text-align: center;">
+        <div class="processing-animation" style="width:80px;height:80px;">
+          <div class="processing-ring"></div>
+          <div class="processing-ring ring-2"></div>
+          <div class="processing-icon" style="font-size:24px;">💧</div>
+        </div>
+        <p style="color: var(--text-secondary); margin-top: var(--space-lg);">Loading Driplytics...</p>
+      </div>
+    </section>
+  `;
+}
+
+// ===== AUTH SCREEN =====
+function renderAuthScreen() {
+  const isSignup = appState.authMode === 'signup';
+  return `
+    <section class="section" style="min-height: 80vh; display: flex; align-items: center;">
+      <div class="container" style="max-width: 480px;">
+        <div style="text-align: center; margin-bottom: var(--space-2xl);">
+          <div style="font-size: 40px; margin-bottom: var(--space-md);">💧</div>
+          <h2 class="section-title" style="font-size: var(--font-3xl); margin-bottom: var(--space-xs);">
+            ${isSignup ? 'Create your account' : 'Welcome back'}
+          </h2>
+          <p style="color: var(--text-secondary); font-size: var(--font-sm);">
+            ${isSignup ? 'Start your free trial — 10 reports included' : 'Sign in to access your dashboard'}
+          </p>
+        </div>
+
+        <div class="glass-card onboarding-card" style="padding: var(--space-2xl);">
+          ${appState.authError ? `<div style="background:#fef2f2;border:1px solid #fee2e2;color:#dc2626;padding:12px 16px;border-radius:var(--radius-sm);font-size:var(--font-sm);margin-bottom:var(--space-lg);">${appState.authError}</div>` : ''}
+          
+          ${isSignup ? `
+          <div class="form-grid">
+            <div class="form-group">
+              <label class="form-label">Full Name</label>
+              <div class="form-input-wrapper">
+                <input type="text" class="form-input" id="auth-name" placeholder="Jane Doe">
+              </div>
+            </div>
+            <div class="form-group">
+              <label class="form-label">Business Name</label>
+              <div class="form-input-wrapper">
+                <input type="text" class="form-input" id="auth-biz" placeholder="Acme Distributors">
+              </div>
             </div>
           </div>
-        </section>
+          ` : ''}
+
+          <div class="form-group">
+            <label class="form-label">Email</label>
+            <div class="form-input-wrapper">
+              <input type="email" class="form-input" id="auth-email" placeholder="you@company.com">
+            </div>
+          </div>
+
+          <div class="form-group">
+            <label class="form-label">Password</label>
+            <div class="form-input-wrapper">
+              <input type="password" class="form-input" id="auth-pass" placeholder="${isSignup ? 'Min. 6 characters' : '••••••••'}">
+            </div>
+          </div>
+
+          <button class="btn btn-primary btn-lg" id="auth-submit" style="width:100%; margin-top: var(--space-md);" ${appState.authLoading ? 'disabled' : ''}>
+            ${appState.authLoading ? 'Please wait...' : (isSignup ? 'Create Account' : 'Sign In')}
+          </button>
+
+          <p style="text-align: center; margin-top: var(--space-lg); font-size: var(--font-sm); color: var(--text-secondary);">
+            ${isSignup
+              ? 'Already have an account? <a href="#" id="auth-toggle" style="color:#7c3aed;font-weight:600;">Sign in</a>'
+              : 'Don\'t have an account? <a href="#" id="auth-toggle" style="color:#7c3aed;font-weight:600;">Create one</a>'
+            }
+          </p>
+        </div>
+      </div>
+    </section>
+  `;
+}
+
+// ===== REPORTS DASHBOARD =====
+function renderReportsDashboard() {
+  const profile = appState.userProfile;
+  const credits = profile ? profile.trialCredits : 0;
+  const reports = appState.reports || [];
+
+  let reportRows = '';
+  if (reports.length > 0) {
+    reportRows = reports.map((r, i) => {
+      const date = r.createdAt?.toDate ? r.createdAt.toDate().toLocaleDateString('en-IN', {day:'numeric', month:'short', year:'numeric'}) : 'N/A';
+      const rev = r.analytics?.totalRev ? formatCurrency(r.analytics.totalRev) : '—';
+      return `
+        <div class="glass-card" style="padding: var(--space-lg); display: flex; align-items: center; justify-content: space-between; gap: var(--space-md); cursor: pointer; transition: all 0.2s;" id="report-${i}">
+          <div style="display:flex;align-items:center;gap:var(--space-md);">
+            <div style="width:44px;height:44px;border-radius:var(--radius-md);background:#f5f0ff;display:flex;align-items:center;justify-content:center;font-size:20px;">📊</div>
+            <div>
+              <div style="font-weight:700;font-size:var(--font-sm);color:#000;">${r.fileName || 'Untitled Report'}</div>
+              <div style="font-size:var(--font-xs);color:var(--text-secondary);">${date} · Revenue: ${rev}</div>
+            </div>
+          </div>
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="#999" stroke-width="2"><path d="M9 18l6-6-6-6"/></svg>
+        </div>
       `;
-    } else if (appState.step === 4) {
-      container.innerHTML = renderProcessingView();
-      simulateProcessing();
-    } else if (appState.step === 5) {
-      container.innerHTML = renderDashboardPreview();
-    }
-    attachEventListeners();
-    initScrollReveal();
+    }).join('');
+  } else {
+    reportRows = `
+      <div style="text-align:center;padding:var(--space-3xl);color:var(--text-secondary);">
+        <div style="font-size:48px;margin-bottom:var(--space-md);">📁</div>
+        <p style="font-size:var(--font-base);font-weight:600;color:#000;margin-bottom:4px;">No reports yet</p>
+        <p style="font-size:var(--font-sm);">Upload your first dataset to generate AI-powered insights.</p>
+      </div>
+    `;
   }
+
+  return `
+    <section class="section" style="padding-top: 120px;">
+      <div class="container" style="max-width: 800px;">
+        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:var(--space-2xl);flex-wrap:wrap;gap:var(--space-md);">
+          <div>
+            <h2 class="section-title" style="font-size: var(--font-3xl); margin-bottom: 4px;">Your Reports</h2>
+            <p style="color:var(--text-secondary);font-size:var(--font-sm);">Welcome back${profile?.name ? ', ' + profile.name : ''}!</p>
+          </div>
+          <div style="display:flex;align-items:center;gap:var(--space-md);">
+            <div style="background:#f5f0ff;border:1px solid #e8dff5;padding:8px 16px;border-radius:var(--radius-full);font-size:var(--font-xs);font-weight:700;color:#7c3aed;">
+              ${credits} trial${credits !== 1 ? 's' : ''} left
+            </div>
+            <button class="btn btn-primary" id="btn-new-report" ${credits <= 0 ? 'disabled style="opacity:0.5;cursor:not-allowed;"' : ''}>
+              + New Report
+            </button>
+            <button class="btn btn-secondary btn-sm" id="btn-logout" style="padding:8px 16px;">Sign Out</button>
+          </div>
+        </div>
+
+        ${credits <= 0 ? `
+          <div style="background:#fef3c7;border:1px solid #fde68a;color:#92400e;padding:14px 20px;border-radius:var(--radius-md);font-size:var(--font-sm);margin-bottom:var(--space-xl);">
+            ⚠️ You've used all 10 free trial reports. <a href="#/pricing" style="color:#7c3aed;font-weight:700;">Upgrade your plan</a> to continue.
+          </div>
+        ` : ''}
+
+        <div style="display:flex;flex-direction:column;gap:var(--space-md);">
+          ${reportRows}
+        </div>
+      </div>
+    </section>
+  `;
 }
 
 function renderProgressBar() {
@@ -323,8 +469,8 @@ function renderStep3() {
       <div class="data-option" id="opt-csv">
         <span class="data-option-icon">📁</span>
         <div class="data-option-title">Upload Excel / CSV</div>
-        <div class="data-option-desc">Drop your .csv or .xlsx file here</div>
-        <input type="file" id="inp-csv" accept=".csv, .xlsx" style="display:none;">
+        <div class="data-option-desc">Drop your .csv or .xlsx files here (Dim & Fact)</div>
+        <input type="file" id="inp-csv" accept=".csv, .xlsx" multiple style="display:none;">
       </div>
       
       <div class="data-option" id="opt-manual">
@@ -383,6 +529,14 @@ function renderProcessingView() {
       </div>
     </section>
   `;
+}
+
+function updateProcessingStatus(stepId, text) {
+  const el = document.getElementById(stepId);
+  if (el) {
+    el.classList.add('active');
+    el.innerHTML = '<span class="proc-check" style="color: #000;">✓</span> ' + text;
+  }
 }
 
 function simulateProcessing() {
@@ -577,12 +731,12 @@ function renderDashboardPreview() {
       <div class="saas-main">
         <div class="saas-header">
           <div>
-            <div class="saas-header-title">Megamart Distributor Dashboard</div>
-            <div class="saas-header-sub">AI-POWERED INSIGHTS</div>
+            <div class="saas-header-title">${appState.userData.businessName || 'Your'} Dashboard</div>
+            <div class="saas-header-sub">AI-POWERED INSIGHTS · ${appState.data.length} RECORDS ANALYZED</div>
           </div>
           <div class="saas-actions">
-            <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#64748b" stroke-width="2" style="cursor:pointer;"><path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"></path><path d="M13.73 21a2 2 0 0 1-3.46 0"></path></svg>
-            <div style="width: 36px; height: 36px; background: #cbd5e1; border-radius: 50%; overflow: hidden; display: flex; align-items:center; justify-content:center; font-weight:700; color:#fff;">USR</div>
+            <button id="btn-done-save" style="display:inline-flex;align-items:center;gap:8px;padding:10px 24px;background:#0f172a;color:#fff;border:none;border-radius:12px;font-size:14px;font-weight:700;cursor:pointer;transition:all 0.2s;">✓ Done — Save Report</button>
+            <button id="btn-back-reports" style="display:inline-flex;align-items:center;gap:6px;padding:10px 18px;background:#f1f5f9;color:#475569;border:1px solid #e2e8f0;border-radius:12px;font-size:13px;font-weight:600;cursor:pointer;transition:all 0.2s;">← Back</button>
           </div>
         </div>
 
@@ -590,35 +744,145 @@ function renderDashboardPreview() {
           <!-- KPIs -->
           <div class="saas-kpi-grid">
             <div class="saas-card" style="animation-delay: 0.1s; min-height: 140px;">
+              <div class="saas-card-title">Total Revenue <span class="trend pos">↑ ${sortedMonths.length}mo</span></div>
+              <div class="saas-value">${formatCurrency(a.totalRev)}</div>
+              <div style="font-size:12px;color:#64748b;margin-top:8px;">Across ${a.pList.length} products</div>
             </div>
             <div class="saas-card" style="animation-delay: 0.2s; min-height: 140px;">
+              <div class="saas-card-title">Units Sold <span class="trend pos">↑ Active</span></div>
+              <div class="saas-value">${a.totalQty.toLocaleString()}</div>
+              <div style="font-size:12px;color:#64748b;margin-top:8px;">Total quantity moved</div>
             </div>
             <div class="saas-card" style="animation-delay: 0.3s; min-height: 140px;">
+              <div class="saas-card-title">Top Product <span class="trend pos">🏆 #1</span></div>
+              <div class="saas-value" style="font-size:22px;">${a.topProduct.name}</div>
+              <div style="font-size:12px;color:#64748b;margin-top:8px;">${a.topProduct.qty.toLocaleString()} units · ${formatCurrency(a.topProduct.rev || 0)}</div>
             </div>
             <div class="saas-card" style="animation-delay: 0.4s; min-height: 140px;">
+              <div class="saas-card-title">Avg Daily Sales <span class="trend ${a.avgDailySales > 0 ? 'pos' : 'neg'}">${a.avgDailySales > 0 ? '↑' : '—'}</span></div>
+              <div class="saas-value">${formatCurrency(a.avgDailySales)}</div>
+              <div style="font-size:12px;color:#64748b;margin-top:8px;">Next week forecast: ${formatCurrency(a.nextWeekDemand)}</div>
             </div>
           </div>
 
           <!-- Chart & Insights -->
           <div class="saas-main-row">
             <div class="saas-card" style="display: flex; flex-direction: column; animation-delay: 0.5s; min-height: 400px;">
+              <div class="saas-chart-header">
+                <div>
+                  <div style="font-size:16px;font-weight:800;color:#0f172a;margin-bottom:4px;">Revenue Trend</div>
+                  <div style="font-size:12px;color:#64748b;">Monthly revenue over ${sortedMonths.length} months</div>
+                </div>
+                <div class="saas-filters">
+                  <div class="saas-filter" style="background:#0f172a;color:#fff;border-color:#0f172a;">Revenue</div>
+                  <div class="saas-filter">Quantity</div>
+                </div>
+              </div>
+              ${chartHtml || '<div style="flex:1;display:flex;align-items:center;justify-content:center;color:#94a3b8;">No date-based data to chart</div>'}
             </div>
             
             <div style="display: flex; flex-direction: column;">
-              <div style="font-size: 14px; font-weight: 800; letter-spacing: 0.5px; color: #0f172a; margin-bottom: 16px;">SMART INSIGHTS</div>
+              <div style="font-size: 14px; font-weight: 800; letter-spacing: 0.5px; color: #0f172a; margin-bottom: 16px;">SMART INSIGHTS ✨</div>
               
-              <div class="insight-card green" style="animation-delay: 0.6s; min-height: 80px;">
-                <div class="bg-glow"></div>
+              ${a.ollamaInsights ? Object.values(a.ollamaInsights).map((insight, idx) => `
+              <div class="insight-card ${insight.color || 'green'}" style="animation-delay: ${0.6 + idx*0.1}s;">
+                <div class="insight-icon">${insight.icon || '💡'}</div>
+                <div class="insight-content">
+                  <div class="insight-title">${insight.title}</div>
+                  <div class="insight-desc">${insight.desc}</div>
+                  <div class="insight-btn">${insight.btn || 'View →'}</div>
+                </div>
+              </div>
+              `).join('') : `
+              <div class="insight-card green" style="animation-delay: 0.6s;">
+                <div class="insight-icon">📈</div>
+                <div class="insight-content">
+                  <div class="insight-title">Top Performer</div>
+                  <div class="insight-desc"><strong>${a.topProduct.name}</strong> leads with ${a.topProduct.qty.toLocaleString()} units sold, generating ${formatCurrency(a.topProduct.rev || 0)} in revenue.</div>
+                  <div class="insight-btn">Stock Up →</div>
+                </div>
               </div>
               
-              <div class="insight-card red" style="animation-delay: 0.7s; min-height: 80px;">
-                <div class="bg-glow"></div>
+              <div class="insight-card red" style="animation-delay: 0.7s;">
+                <div class="insight-icon">⚠️</div>
+                <div class="insight-content">
+                  <div class="insight-title">Dead Stock Alert</div>
+                  <div class="insight-desc">${a.deadStockProducts.length > 0 ? '<strong>' + a.deadStockProducts.map(d => d.name).join('</strong> & <strong>') + '</strong> are your slowest movers — consider clearance pricing.' : 'No dead stock detected. All products are moving well.'}</div>
+                  <div class="insight-btn">Review SKUs →</div>
+                </div>
               </div>
               
-              <div class="insight-card teal" style="animation-delay: 0.8s; min-height: 80px;">
-                <div class="bg-glow"></div>
+              <div class="insight-card teal" style="animation-delay: 0.8s;">
+                <div class="insight-icon">🔮</div>
+                <div class="insight-content">
+                  <div class="insight-title">7-Day Demand Forecast</div>
+                  <div class="insight-desc">Projected next-week demand is <strong>${formatCurrency(a.nextWeekDemand)}</strong> based on your avg daily run-rate of ${formatCurrency(a.avgDailySales)}/day.</div>
+                  <div class="insight-btn">Plan Inventory →</div>
+                </div>
               </div>
+              `}
+
+              ${!a.ollamaInsights && a.pList.length > 3 ? `
+              <div class="insight-card green" style="animation-delay: 0.9s; background:#f0f9ff; border-color:#bae6fd;">
+                <div class="insight-icon">📊</div>
+                <div class="insight-content">
+                  <div class="insight-title">Product Mix</div>
+                  <div class="insight-desc">You have <strong>${a.pList.length} active SKUs</strong>. Top 3: ${a.pList.slice(0,3).map(p => p.name).join(', ')}.</div>
+                  <div class="insight-btn" style="color:#0284c7;border-color:#7dd3fc;">View All →</div>
+                </div>
+              </div>` : ''}
               
+            </div>
+          </div>
+
+          <!-- Products Table -->
+          <div class="saas-card" style="animation-delay: 1s; margin-top: 24px;">
+            <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:20px;">
+              <div>
+                <div style="font-size:16px;font-weight:800;color:#0f172a;margin-bottom:4px;">Product Performance</div>
+                <div style="font-size:12px;color:#64748b;">All ${a.pList.length} products ranked by quantity sold</div>
+              </div>
+            </div>
+            <div style="overflow-x:auto;">
+              <table style="width:100%;border-collapse:collapse;font-size:13px;">
+                <thead>
+                  <tr style="border-bottom:2px solid #e2e8f0;">
+                    <th style="text-align:left;padding:12px 16px;font-weight:700;color:#64748b;font-size:11px;text-transform:uppercase;letter-spacing:0.5px;">#</th>
+                    <th style="text-align:left;padding:12px 16px;font-weight:700;color:#64748b;font-size:11px;text-transform:uppercase;letter-spacing:0.5px;">Product</th>
+                    <th style="text-align:right;padding:12px 16px;font-weight:700;color:#64748b;font-size:11px;text-transform:uppercase;letter-spacing:0.5px;">Qty Sold</th>
+                    <th style="text-align:right;padding:12px 16px;font-weight:700;color:#64748b;font-size:11px;text-transform:uppercase;letter-spacing:0.5px;">Revenue</th>
+                    <th style="text-align:right;padding:12px 16px;font-weight:700;color:#64748b;font-size:11px;text-transform:uppercase;letter-spacing:0.5px;">Share</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  ${a.pList.slice(0, 10).map((p, i) => {
+                    const share = a.totalRev > 0 ? ((p.rev / a.totalRev) * 100).toFixed(1) : 0;
+                    return `
+                    <tr style="border-bottom:1px solid #f1f5f9;transition:background 0.15s;" onmouseover="this.style.background='#f8fafc'" onmouseout="this.style.background='transparent'">
+                      <td style="padding:14px 16px;font-weight:600;color:#94a3b8;">${i + 1}</td>
+                      <td style="padding:14px 16px;">
+                        <div style="display:flex;align-items:center;gap:12px;">
+                          <div style="width:36px;height:36px;border-radius:10px;background:${i === 0 ? '#ecfdf5' : i < 3 ? '#f0f9ff' : '#f8fafc'};display:flex;align-items:center;justify-content:center;font-size:14px;">${i === 0 ? '🏆' : i < 3 ? '📦' : '📋'}</div>
+                          <div>
+                            <div style="font-weight:700;color:#0f172a;">${p.name}</div>
+                          </div>
+                        </div>
+                      </td>
+                      <td style="padding:14px 16px;text-align:right;font-weight:600;color:#0f172a;">${p.qty.toLocaleString()}</td>
+                      <td style="padding:14px 16px;text-align:right;font-weight:700;color:#0f172a;">${formatCurrency(p.rev)}</td>
+                      <td style="padding:14px 16px;text-align:right;">
+                        <div style="display:flex;align-items:center;justify-content:flex-end;gap:8px;">
+                          <div style="width:60px;height:6px;background:#e2e8f0;border-radius:3px;overflow:hidden;">
+                            <div style="height:100%;background:${i === 0 ? '#10b981' : i < 3 ? '#3b82f6' : '#94a3b8'};width:${share}%;border-radius:3px;"></div>
+                          </div>
+                          <span style="font-weight:600;color:#64748b;font-size:12px;">${share}%</span>
+                        </div>
+                      </td>
+                    </tr>`;
+                  }).join('')}
+                </tbody>
+              </table>
+              ${a.pList.length > 10 ? `<div style="text-align:center;padding:16px;font-size:13px;color:#64748b;font-weight:600;">+ ${a.pList.length - 10} more products</div>` : ''}
             </div>
           </div>
         </div>
@@ -630,14 +894,139 @@ function renderFinalCTA() {}
 
 // ===== EVENT LISTENERS =====
 function attachEventListeners() {
+  // --- AUTH SCREEN ---
+  if (appState.step === 'auth') {
+    const btnSubmit = document.getElementById('auth-submit');
+    const btnToggle = document.getElementById('auth-toggle');
+    
+    if (btnToggle) {
+      btnToggle.addEventListener('click', (e) => {
+        e.preventDefault();
+        appState.authMode = appState.authMode === 'login' ? 'signup' : 'login';
+        appState.authError = '';
+        updateAppDOM();
+      });
+    }
+
+    if (btnSubmit) {
+      btnSubmit.addEventListener('click', async () => {
+        const email = document.getElementById('auth-email')?.value.trim();
+        const pass = document.getElementById('auth-pass')?.value;
+        if (!email || !pass) { appState.authError = 'Please fill in all fields.'; updateAppDOM(); return; }
+
+        appState.authLoading = true;
+        appState.authError = '';
+        updateAppDOM();
+
+        try {
+          if (appState.authMode === 'signup') {
+            const name = document.getElementById('auth-name')?.value.trim() || '';
+            const biz = document.getElementById('auth-biz')?.value.trim() || '';
+            await signUp(email, pass, { name, businessName: biz });
+          } else {
+            await logIn(email, pass);
+          }
+          // onAuthChange will handle the rest
+        } catch (err) {
+          appState.authLoading = false;
+          const msg = err.code === 'auth/email-already-in-use' ? 'Email already in use. Try signing in.'
+            : err.code === 'auth/wrong-password' || err.code === 'auth/invalid-credential' ? 'Invalid email or password.'
+            : err.code === 'auth/user-not-found' ? 'No account found. Create one first.'
+            : err.code === 'auth/weak-password' ? 'Password must be at least 6 characters.'
+            : err.message || 'Something went wrong.';
+          appState.authError = msg;
+          updateAppDOM();
+        }
+      });
+    }
+  }
+
+  // --- REPORTS DASHBOARD ---
+  if (appState.step === 'reports') {
+    const btnNew = document.getElementById('btn-new-report');
+    const btnLogout = document.getElementById('btn-logout');
+
+    if (btnNew) {
+      btnNew.addEventListener('click', () => {
+        appState.data = [];
+        appState.analytics = null;
+        appState.fileName = '';
+        appState.step = 3;
+        updateAppDOM();
+      });
+    }
+
+    if (btnLogout) {
+      btnLogout.addEventListener('click', async () => {
+        await logOutUser();
+        // onAuthChange will redirect to auth
+      });
+    }
+
+    // View existing report
+    (appState.reports || []).forEach((r, i) => {
+      const el = document.getElementById(`report-${i}`);
+      if (el) {
+        el.addEventListener('click', () => {
+          appState.analytics = r.analytics;
+          appState.data = r.rawData || [];
+          appState.fileName = r.fileName || 'Report';
+          appState.step = 5;
+          updateAppDOM();
+        });
+      }
+    });
+  }
+
+  // --- DONE BUTTON (Step 5) ---
+  if (appState.step === 5) {
+    const btnDone = document.getElementById('btn-done-save');
+    const btnBack = document.getElementById('btn-back-reports');
+
+    if (btnDone && appState.user) {
+      btnDone.addEventListener('click', async () => {
+        btnDone.disabled = true;
+        btnDone.textContent = 'Saving...';
+
+        try {
+          await saveReport(appState.user.uid, {
+            fileName: appState.fileName || 'Untitled',
+            rawData: appState.data,
+            analytics: appState.analytics
+          });
+          await deductCredit(appState.user.uid);
+
+          // Refresh profile and reports
+          appState.userProfile = await getUserProfile(appState.user.uid);
+          appState.reports = await getUserReports(appState.user.uid);
+          appState.step = 'reports';
+          updateAppDOM();
+        } catch (err) {
+          console.error('Error saving report:', err);
+          btnDone.textContent = 'Error — Retry';
+          btnDone.disabled = false;
+        }
+      });
+    }
+
+    if (btnBack) {
+      btnBack.addEventListener('click', () => {
+        appState.step = 'reports';
+        updateAppDOM();
+      });
+    }
+  }
+
+  // --- STEP 1 ---
   if (appState.step === 1) {
     const btnNext1 = document.getElementById('btn-next-1');
     if (btnNext1) {
-      btnNext1.addEventListener('click', () => {
+      btnNext1.addEventListener('click', async () => {
         const name = document.getElementById('inp-name').value.trim();
         const biz = document.getElementById('inp-biz').value.trim();
         const phone = document.getElementById('inp-phone').value.trim();
         const city = document.getElementById('inp-city').value.trim();
+        const businessType = document.getElementById('inp-type').value;
         
         if (!name || !biz || !phone || !city) {
           alert("Please fill in all details before proceeding.");
@@ -648,8 +1037,19 @@ function attachEventListeners() {
         appState.userData.businessName = biz;
         appState.userData.phone = phone;
         appState.userData.city = city;
-        appState.userData.businessType = document.getElementById('inp-type').value;
-        saveStateToStorage();
+        appState.userData.businessType = businessType;
+
+        // Save userData to Firebase
+        if (appState.user) {
+          try {
+            await updateUserProfile(appState.user.uid, {
+              name, businessName: biz, phone, city, businessType
+            });
+          } catch (e) {
+            console.error('Error saving user details:', e);
+          }
+        }
+
         appState.step = 2;
         updateAppDOM();
       });
@@ -661,7 +1061,7 @@ function attachEventListeners() {
     const btnNext2 = document.getElementById('btn-next-2');
     if (btnBack2) btnBack2.addEventListener('click', () => { appState.step = 1; updateAppDOM(); });
     if (btnNext2) {
-      btnNext2.addEventListener('click', () => {
+      btnNext2.addEventListener('click', async () => {
         const cats = document.getElementById('inp-cats').value.trim();
         const area = document.getElementById('inp-area').value.trim();
         
@@ -674,7 +1074,23 @@ function attachEventListeners() {
         appState.businessContext.skus = document.getElementById('inp-skus').value;
         appState.businessContext.revenue = document.getElementById('inp-rev').value;
         appState.businessContext.area = area;
-        saveStateToStorage();
+
+        // Save businessContext to Firebase
+        if (appState.user) {
+          try {
+            await updateUserProfile(appState.user.uid, {
+              businessContext: {
+                categories: appState.businessContext.categories,
+                skus: appState.businessContext.skus,
+                revenue: appState.businessContext.revenue,
+                area: appState.businessContext.area
+              }
+            });
+          } catch (e) {
+            console.error('Error saving business context:', e);
+          }
+        }
+
         appState.step = 3;
         updateAppDOM();
       });
@@ -683,52 +1099,154 @@ function attachEventListeners() {
 
   if (appState.step === 3) {
     const btnBack3 = document.getElementById('btn-back-3');
-    if (btnBack3) btnBack3.addEventListener('click', () => { appState.step = 2; updateAppDOM(); });
+    if (btnBack3) btnBack3.addEventListener('click', () => {
+      appState.step = appState.user ? 'reports' : 2;
+      updateAppDOM();
+    });
 
     // Option 1: CSV
     const optCsv = document.getElementById('opt-csv');
     const inpCsv = document.getElementById('inp-csv');
     if (optCsv && inpCsv) {
       optCsv.addEventListener('click', () => inpCsv.click());
-      inpCsv.addEventListener('change', (e) => {
-        const file = e.target.files[0];
-        if (file) {
-          const proceed = (data) => {
-            if (data && data.length > 0) {
-              const cleanData = data.filter(r => Object.keys(r).some(k => r[k] !== null && r[k] !== ''));
-              console.log("Parsed User Dataset:", cleanData);
-              if (cleanData.length > 0) {
-                appState.data = cleanData;
-                appState.step = 4;
-                updateAppDOM();
-              } else {
-                alert('Uploaded file is empty or invalid.');
-              }
-            } else {
-              alert('Error parsing uploaded file.');
-            }
-          };
+      inpCsv.addEventListener('change', async (e) => {
+        const files = Array.from(e.target.files);
+        if (files.length > 0) {
+          appState.fileName = files.map(f => f.name).join(', ');
+          
+          appState.isRealProcessing = true;
+          appState.step = 4;
+          updateAppDOM(); // Show processing screen
+          
+          try {
+            // 1. Parse all files
+            const parsedFiles = await Promise.all(files.map(file => {
+              return new Promise((resolve) => {
+                if (file.name.endsWith('.xlsx') || file.name.endsWith('.xls')) {
+                  const reader = new FileReader();
+                  reader.onload = (ev) => {
+                    const data = new Uint8Array(ev.target.result);
+                    const workbook = XLSX.read(data, {type: 'array'});
+                    const json = XLSX.utils.sheet_to_json(workbook.Sheets[workbook.SheetNames[0]], { defval: "" });
+                    resolve({ name: file.name, data: json });
+                  };
+                  reader.readAsArrayBuffer(file);
+                } else {
+                  Papa.parse(file, {
+                    header: true, dynamicTyping: true, skipEmptyLines: true,
+                    complete: function(results) { resolve({ name: file.name, data: results.data }); }
+                  });
+                }
+              });
+            }));
 
-          if (file.name.endsWith('.xlsx') || file.name.endsWith('.xls')) {
-            const reader = new FileReader();
-            reader.onload = (ev) => {
-              const data = new Uint8Array(ev.target.result);
-              const workbook = XLSX.read(data, {type: 'array'});
-              const firstSheetName = workbook.SheetNames[0];
-              const worksheet = workbook.Sheets[firstSheetName];
-              const json = XLSX.utils.sheet_to_json(worksheet, { defval: "" });
-              proceed(json);
+            let finalData = [];
+
+            // 2. Determine join logic if multiple files
+            if (parsedFiles.length > 1) {
+              updateProcessingStatus('ps-2', 'Asking Ollama for join logic...');
+              
+              const schemas = parsedFiles.map(pf => {
+                const sample = pf.data.slice(0, 3);
+                return `File: ${pf.name}\nColumns: ${Object.keys(sample[0] || {}).join(', ')}\nSample Data: ${JSON.stringify(sample)}`;
+              }).join('\n\n');
+
+              const prompt = `You are a data engineer. I have multiple CSV/Excel files and I need to join them into a single flat table.
+Here are the files and their schemas:
+${schemas}
+
+Return ONLY a JSON object specifying how to join them. No markdown, no explanation.
+Format:
+{
+  "primaryFile": "name of the main fact table file",
+  "joins": [
+    {
+      "dimFile": "name of dimension file",
+      "factKey": "column name in fact table",
+      "dimKey": "column name in dimension table"
+    }
+  ]
+}`;
+
+              const joinRes = await fetch('/ollama/api/generate', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ model: 'llama3', prompt: prompt, stream: false, format: 'json' })
+              });
+              const joinData = await joinRes.json();
+              const joinLogic = JSON.parse(joinData.response);
+              console.log('Ollama Join Logic:', joinLogic);
+
+              // Execute Join
+              updateProcessingStatus('ps-2', 'Joining datasets...');
+              const factTable = parsedFiles.find(f => f.name === joinLogic.primaryFile) || parsedFiles[0];
+              finalData = factTable.data.map(factRow => {
+                let joinedRow = { ...factRow };
+                (joinLogic.joins || []).forEach(j => {
+                  const dimTable = parsedFiles.find(f => f.name === j.dimFile);
+                  if (dimTable) {
+                    const dimRow = dimTable.data.find(r => String(r[j.dimKey]) === String(factRow[j.factKey]));
+                    if (dimRow) {
+                       joinedRow = { ...dimRow, ...joinedRow }; // fact overrides dim
+                    }
+                  }
+                });
+                return joinedRow;
+              });
+            } else {
+              finalData = parsedFiles[0].data;
+            }
+
+            finalData = finalData.filter(r => Object.keys(r).some(k => r[k] !== null && r[k] !== ''));
+            if (finalData.length === 0) throw new Error('Data is empty after processing.');
+            
+            appState.data = finalData;
+            
+            // 3. Run Analytics
+            updateProcessingStatus('ps-3', 'Analyzing sales trends...');
+            appState.analytics = runAnalytics(finalData);
+
+            // 4. Ask Ollama for Insights
+            updateProcessingStatus('ps-4', 'Generating AI Insights via Ollama...');
+            
+            const summary = {
+              totalRev: appState.analytics.totalRev,
+              totalQty: appState.analytics.totalQty,
+              topProduct: appState.analytics.topProduct,
+              deadStock: appState.analytics.deadStockProducts,
+              avgDailySales: appState.analytics.avgDailySales,
+              nextWeekDemand: appState.analytics.nextWeekDemand
             };
-            reader.readAsArrayBuffer(file);
-          } else {
-            Papa.parse(file, {
-              header: true,
-              dynamicTyping: true,
-              skipEmptyLines: true,
-              complete: function(results) {
-                proceed(results.data);
-              }
+
+            const insightPrompt = `You are an expert FMCG Business Analyst. I have analyzed my sales data and here is the summary:
+${JSON.stringify(summary, null, 2)}
+
+Provide 3 business insights. Return ONLY a JSON object in this exact format, no markdown or text:
+{
+  "topPerformer": { "title": "Top Performer", "desc": "Write a 2 sentence insight about the top product.", "btn": "Stock Up →", "icon": "📈", "color": "green" },
+  "deadStock": { "title": "Dead Stock Alert", "desc": "Write a 2 sentence warning about dead stock or slow movers.", "btn": "Review SKUs →", "icon": "⚠️", "color": "red" },
+  "forecast": { "title": "7-Day Demand Forecast", "desc": "Write a 2 sentence forecast insight based on avg daily sales and next week demand.", "btn": "Plan Inventory →", "icon": "🔮", "color": "teal" }
+}`;
+
+            const insightRes = await fetch('/ollama/api/generate', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ model: 'llama3', prompt: insightPrompt, stream: false, format: 'json' })
             });
+            const insightData = await insightRes.json();
+            appState.analytics.ollamaInsights = JSON.parse(insightData.response);
+            console.log('Ollama Insights:', appState.analytics.ollamaInsights);
+
+            appState.isRealProcessing = false;
+            appState.step = 5;
+            updateAppDOM();
+            
+          } catch (error) {
+            console.error('Error processing files or calling Ollama:', error);
+            alert('Failed to process data or connect to Ollama. Make sure Ollama is running locally with the llama3 model.');
+            appState.isRealProcessing = false;
+            appState.step = 3;
+            updateAppDOM();
           }
         }
       });
@@ -790,12 +1308,58 @@ function attachEventListeners() {
 
 // ===== MAIN EXPORTS =====
 export function renderTrial() {
-  // Let the first cycle render via innerHTML in initTrial based on appState
   return `<div class="page-transition" id="trial-container"></div>`;
 }
 
 export function initTrial() {
-  loadStateFromStorage();
-  appState.step = 1; // Reset on init
+  appState.step = 'loading';
   updateAppDOM();
+
+  onAuthChange(async (user) => {
+    if (user) {
+      appState.user = user;
+      try {
+        appState.userProfile = await getUserProfile(user.uid);
+        appState.reports = await getUserReports(user.uid);
+      } catch(e) {
+        console.error('Error loading user data:', e);
+        appState.userProfile = { trialCredits: 10 };
+        appState.reports = [];
+      }
+      // Pre-fill userData from profile
+      if (appState.userProfile) {
+        appState.userData.name = appState.userProfile.name || '';
+        appState.userData.businessName = appState.userProfile.businessName || '';
+        appState.userData.phone = appState.userProfile.phone || '';
+        appState.userData.city = appState.userProfile.city || '';
+        appState.userData.businessType = appState.userProfile.businessType || 'Distributor';
+
+        // Pre-fill businessContext from profile
+        if (appState.userProfile.businessContext) {
+          appState.businessContext.categories = appState.userProfile.businessContext.categories || [];
+          appState.businessContext.skus = appState.userProfile.businessContext.skus || '100-500';
+          appState.businessContext.revenue = appState.userProfile.businessContext.revenue || '10L-50L';
+          appState.businessContext.area = appState.userProfile.businessContext.area || '';
+        }
+      }
+
+      // Determine which step to show
+      if (appState.reports.length > 0) {
+        // Returning user with reports → show reports dashboard
+        appState.step = 'reports';
+      } else if (appState.userProfile?.businessContext?.area) {
+        // Login user with business info already saved → skip to data input
+        appState.step = 3;
+      } else {
+        // New signup user (no business context yet) → start at step 1
+        appState.step = 1;
+      }
+    } else {
+      appState.user = null;
+      appState.userProfile = null;
+      appState.reports = [];
+      appState.step = 'auth';
+    }
+    updateAppDOM();
+  });
 }

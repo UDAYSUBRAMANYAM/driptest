@@ -102,14 +102,12 @@ export function updateActiveLink() {
     link.classList.toggle('active', link.dataset.page === page);
   });
   
-  // Hide links and CTA out of the landing page
+  // Show links and CTA on all pages
   const navLinks = document.getElementById('nav-links');
   const navCta = document.getElementById('nav-cta');
   const mobileToggle = document.getElementById('mobile-toggle');
   
-  const isHome = page === 'home';
-  
-  if (navLinks) navLinks.style.display = isHome ? '' : 'none';
-  if (navCta) navCta.style.display = isHome ? '' : 'none';
-  if (mobileToggle) mobileToggle.style.display = isHome ? '' : 'none';
+  if (navLinks) navLinks.style.display = '';
+  if (navCta) navCta.style.display = '';
+  if (mobileToggle) mobileToggle.style.display = '';
 }

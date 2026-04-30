@@ -41,6 +41,12 @@ function renderPage() {
     // Update active nav link
     updateActiveLink();
 
+    // Show footer on all pages
+    const footerEl = document.getElementById('footer-container');
+    if (footerEl) {
+      footerEl.style.display = '';
+    }
+
     // Run page-specific init (animations, event listeners, etc.)
     requestAnimationFrame(() => {
       if (page.init) {
