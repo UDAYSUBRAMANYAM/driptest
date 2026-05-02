@@ -5,10 +5,10 @@ export default defineConfig({
   plugins: [react()],
   server: {
     proxy: {
-      '/ollama': {
-        target: 'http://localhost:11434',
+      '/cerebras': {
+        target: 'https://api.cerebras.ai',
         changeOrigin: true,
-        rewrite: (path) => path.replace(/^\/ollama/, '')
+        rewrite: (path) => path.replace(/^\/cerebras/, '')
       }
     }
   }

@@ -784,7 +784,7 @@ function renderDashboardPreview() {
             <div style="display: flex; flex-direction: column;">
               <div style="font-size: 14px; font-weight: 800; letter-spacing: 0.5px; color: #0f172a; margin-bottom: 16px;">SMART INSIGHTS ✨</div>
               
-              ${a.ollamaInsights ? Object.values(a.ollamaInsights).map((insight, idx) => `
+              ${a.aiInsights ? Object.values(a.aiInsights).map((insight, idx) => `
               <div class="insight-card ${insight.color || 'green'}" style="animation-delay: ${0.6 + idx*0.1}s;">
                 <div class="insight-icon">${insight.icon || '💡'}</div>
                 <div class="insight-content">
@@ -822,7 +822,7 @@ function renderDashboardPreview() {
               </div>
               `}
 
-              ${!a.ollamaInsights && a.pList.length > 3 ? `
+              ${!a.aiInsights && a.pList.length > 3 ? `
               <div class="insight-card green" style="animation-delay: 0.9s; background:#f0f9ff; border-color:#bae6fd;">
                 <div class="insight-icon">📊</div>
                 <div class="insight-content">
@@ -1144,19 +1144,20 @@ function attachEventListeners() {
 
             // 2. Determine join logic if multiple files
             if (parsedFiles.length > 1) {
-              updateProcessingStatus('ps-2', 'Asking Ollama for join logic...');
+              updateProcessingStatus('ps-2', 'Asking Cerebras AI for join logic...');
               
               const schemas = parsedFiles.map(pf => {
                 const sample = pf.data.slice(0, 3);
                 return `File: ${pf.name}\nColumns: ${Object.keys(sample[0] || {}).join(', ')}\nSample Data: ${JSON.stringify(sample)}`;
               }).join('\n\n');
 
-              const prompt = `You are a data engineer. I have multiple CSV/Excel files and I need to join them into a single flat table.
+              const systemJoin = "You are an expert data engineer. Output ONLY a valid JSON object. Do NOT output any data rows. Do NOT wrap in markdown.";
+              const prompt = `I have multiple files and I need to join them into a single flat table.
 Here are the files and their schemas:
 ${schemas}
 
-Return ONLY a JSON object specifying how to join them. No markdown, no explanation.
-Format:
+Return ONLY a JSON object specifying how to join them.
+Format exactly like this:
 {
   "primaryFile": "name of the main fact table file",
   "joins": [
@@ -1168,14 +1169,31 @@ Format:
   ]
 }`;
 
-              const joinRes = await fetch('/ollama/api/generate', {
+              const joinRes = await fetch('/cerebras/v1/chat/completions', {
                 method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ model: 'llama3', prompt: prompt, stream: false, format: 'json' })
+                headers: { 
+                  'Content-Type': 'application/json',
+                  'Authorization': `Bearer ${import.meta.env.VITE_CEREBRAS_API_KEY}`
+                },
+                body: JSON.stringify({ 
+                  model: 'llama3.1-8b', 
+                  messages: [
+                    { role: 'system', content: systemJoin },
+                    { role: 'user', content: prompt }
+                  ], 
+                  stream: false, 
+                  response_format: { type: 'json_object' } 
+                })
               });
               const joinData = await joinRes.json();
-              const joinLogic = JSON.parse(joinData.response);
-              console.log('Ollama Join Logic:', joinLogic);
+              console.log('Raw Cerebras Join Output:', joinData);
+              let joinLogic = { primaryFile: parsedFiles[0].name, joins: [] };
+              try {
+                joinLogic = JSON.parse(joinData.choices[0].message.content);
+                console.log('Cerebras Join Logic:', joinLogic);
+              } catch (e) {
+                console.error('Failed to parse Cerebras Join Output:', e);
+              }
 
               // Execute Join
               updateProcessingStatus('ps-2', 'Joining datasets...');
@@ -1206,8 +1224,8 @@ Format:
             updateProcessingStatus('ps-3', 'Analyzing sales trends...');
             appState.analytics = runAnalytics(finalData);
 
-            // 4. Ask Ollama for Insights
-            updateProcessingStatus('ps-4', 'Generating AI Insights via Ollama...');
+            // 4. Ask Cerebras AI for Insights
+            updateProcessingStatus('ps-4', 'Generating AI Insights via Cerebras AI...');
             
             const summary = {
               totalRev: appState.analytics.totalRev,
@@ -1218,32 +1236,78 @@ Format:
               nextWeekDemand: appState.analytics.nextWeekDemand
             };
 
-            const insightPrompt = `You are an expert FMCG Business Analyst. I have analyzed my sales data and here is the summary:
+            const systemInsight = "You are an expert FMCG Business Analyst. Output ONLY a valid JSON object matching the requested schema exactly. Do NOT use markdown. Do NOT swap keys and values.";
+            const insightPrompt = `I have analyzed my sales data and here is the summary:
 ${JSON.stringify(summary, null, 2)}
 
-Provide 3 business insights. Return ONLY a JSON object in this exact format, no markdown or text:
+Provide exactly 3 business insights. Return a JSON object formatted EXACTLY like this example, filling in the 'desc' fields with your insights:
 {
-  "topPerformer": { "title": "Top Performer", "desc": "Write a 2 sentence insight about the top product.", "btn": "Stock Up →", "icon": "📈", "color": "green" },
-  "deadStock": { "title": "Dead Stock Alert", "desc": "Write a 2 sentence warning about dead stock or slow movers.", "btn": "Review SKUs →", "icon": "⚠️", "color": "red" },
-  "forecast": { "title": "7-Day Demand Forecast", "desc": "Write a 2 sentence forecast insight based on avg daily sales and next week demand.", "btn": "Plan Inventory →", "icon": "🔮", "color": "teal" }
+  "topPerformer": {
+    "title": "Top Performer",
+    "desc": "Your 2 sentence insight here.",
+    "btn": "Stock Up →",
+    "icon": "📈",
+    "color": "green"
+  },
+  "deadStock": {
+    "title": "Dead Stock Alert",
+    "desc": "Your 2 sentence warning here.",
+    "btn": "Review SKUs →",
+    "icon": "⚠️",
+    "color": "red"
+  },
+  "forecast": {
+    "title": "7-Day Demand Forecast",
+    "desc": "Your 2 sentence forecast here.",
+    "btn": "Plan Inventory →",
+    "icon": "🔮",
+    "color": "teal"
+  }
 }`;
 
-            const insightRes = await fetch('/ollama/api/generate', {
+            const insightRes = await fetch('/cerebras/v1/chat/completions', {
               method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({ model: 'llama3', prompt: insightPrompt, stream: false, format: 'json' })
+              headers: { 
+                'Content-Type': 'application/json',
+                'Authorization': `Bearer ${import.meta.env.VITE_CEREBRAS_API_KEY}`
+              },
+              body: JSON.stringify({ 
+                model: 'llama3.1-8b', 
+                messages: [
+                  { role: 'system', content: systemInsight },
+                  { role: 'user', content: insightPrompt }
+                ], 
+                stream: false, 
+                response_format: { type: 'json_object' } 
+              })
             });
             const insightData = await insightRes.json();
-            appState.analytics.ollamaInsights = JSON.parse(insightData.response);
-            console.log('Ollama Insights:', appState.analytics.ollamaInsights);
+            console.log('Raw Cerebras Insights Output:', insightData);
+            try {
+              let parsed = JSON.parse(insightData.choices[0].message.content);
+              
+              // Validate the output hasn't swapped keys or omitted important fields
+              const isValid = Object.values(parsed).every(val => val && typeof val === 'object' && val.title && val.desc);
+              
+              if (isValid) {
+                appState.analytics.aiInsights = parsed;
+                console.log('Cerebras Insights:', appState.analytics.aiInsights);
+              } else {
+                console.warn('Cerebras output invalid format, falling back to defaults.', parsed);
+                appState.analytics.aiInsights = null;
+              }
+            } catch (e) {
+              console.error('Failed to parse Cerebras Insights Output:', e);
+              appState.analytics.aiInsights = null;
+            }
 
             appState.isRealProcessing = false;
             appState.step = 5;
             updateAppDOM();
             
           } catch (error) {
-            console.error('Error processing files or calling Ollama:', error);
-            alert('Failed to process data or connect to Ollama. Make sure Ollama is running locally with the llama3 model.');
+            console.error('Error processing files or calling Cerebras AI:', error);
+            alert('Failed to process data or connect to Cerebras AI.');
             appState.isRealProcessing = false;
             appState.step = 3;
             updateAppDOM();
