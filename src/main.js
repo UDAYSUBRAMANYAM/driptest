@@ -7,6 +7,8 @@ import { renderSolutions, initSolutions } from './pages/solutions.js';
 import { renderPricing, initPricing } from './pages/pricing.js';
 import { renderContact, initContact } from './pages/contact.js';
 import { renderTrial, initTrial } from './pages/trial.js';
+import { renderAuth, initAuth } from './pages/auth.js';
+import { renderSettings, initSettings } from './pages/settings.js';
 
 // Route definitions
 const routes = {
@@ -16,6 +18,8 @@ const routes = {
   'pricing': { render: renderPricing, init: initPricing, title: 'Pricing — Driplytics' },
   'contact': { render: renderContact, init: initContact, title: 'Contact — Driplytics' },
   'trial': { render: renderTrial, init: initTrial, title: 'Free Trial — Driplytics' },
+  'auth': { render: renderAuth, init: initAuth, title: 'Sign In — Driplytics' },
+  'settings': { render: renderSettings, init: initSettings, title: 'Settings — Driplytics' },
 };
 
 function getRoute() {
@@ -38,14 +42,15 @@ function renderPage() {
     // Scroll to top
     window.scrollTo({ top: 0, behavior: 'instant' });
 
+    // Hide navbar and footer on auth and trial routes (they have their own UI)
+    const navbarEl = document.getElementById('navbar');
+    const footerEl = document.getElementById('footer-container');
+    const hideChrome = (route === 'auth');
+    if (navbarEl) navbarEl.style.display = hideChrome ? 'none' : '';
+    if (footerEl) footerEl.style.display = hideChrome ? 'none' : '';
+
     // Update active nav link
     updateActiveLink();
-
-    // Show footer on all pages
-    const footerEl = document.getElementById('footer-container');
-    if (footerEl) {
-      footerEl.style.display = '';
-    }
 
     // Run page-specific init (animations, event listeners, etc.)
     requestAnimationFrame(() => {

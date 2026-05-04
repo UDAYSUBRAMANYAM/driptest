@@ -1,4 +1,5 @@
 import { initScrollReveal } from '../components/animations.js';
+import { onAuthChange } from '../firebase.js';
 
 export function renderHome() {
   return `
@@ -92,7 +93,7 @@ export function renderHome() {
             </div>
 
             <div class="drip-hero-cta" id="hero-cta-wrap" style="opacity:0;">
-              <a href="#/pricing" class="btn btn-primary btn-lg btn-icon" id="hero-get-started">
+              <a href="#/auth" class="btn btn-primary btn-lg btn-icon" id="hero-get-started">
                 Get Started
                 <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="5" y1="12" x2="19" y2="12"></line><polyline points="12 5 19 12 12 19"></polyline></svg>
               </a>
@@ -484,7 +485,7 @@ export function renderHome() {
             <h2 class="cta-title">Ready to transform your <span class="text-gradient">distribution business</span>?</h2>
             <p class="cta-description">Join 2,500+ distributors using Driplytics to grow smarter. Start your free trial today.</p>
             <div class="cta-buttons">
-              <a href="#/pricing" class="btn btn-primary btn-lg" id="cta-start-trial">Start Free Trial</a>
+              <a href="#/auth" class="btn btn-primary btn-lg" id="cta-start-trial">Start Free Trial</a>
               <a href="#/contact" class="btn btn-secondary btn-lg" id="cta-talk-sales">Talk to Sales</a>
             </div>
           </div>
@@ -498,6 +499,34 @@ export function initHome() {
   initScrollReveal();
   initHeroTypewriter();
   initNodeFlowAnimation();
+
+  // Dynamically update CTA buttons based on auth state
+  onAuthChange((user) => {
+    const getStartedBtn = document.getElementById('hero-get-started');
+    const ctaTrialBtn   = document.getElementById('cta-start-trial');
+
+    if (user) {
+      // Logged in — show Free Trial button pointing to protected /trial
+      if (getStartedBtn) {
+        getStartedBtn.href = '#/trial';
+        getStartedBtn.innerHTML = `Free Trial <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="5" y1="12" x2="19" y2="12"></line><polyline points="12 5 19 12 12 19"></polyline></svg>`;
+      }
+      if (ctaTrialBtn) {
+        ctaTrialBtn.href = '#/trial';
+        ctaTrialBtn.textContent = 'Go to Free Trial';
+      }
+    } else {
+      // Logged out — point to auth page
+      if (getStartedBtn) {
+        getStartedBtn.href = '#/auth';
+        getStartedBtn.innerHTML = `Get Started <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="5" y1="12" x2="19" y2="12"></line><polyline points="12 5 19 12 12 19"></polyline></svg>`;
+      }
+      if (ctaTrialBtn) {
+        ctaTrialBtn.href = '#/auth';
+        ctaTrialBtn.textContent = 'Start Free Trial';
+      }
+    }
+  });
 }
 
 function initHeroTypewriter() {

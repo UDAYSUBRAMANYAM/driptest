@@ -2,35 +2,41 @@ import { initScrollReveal } from '../components/animations.js';
 import * as XLSX from 'xlsx';
 import Papa from 'papaparse';
 import {
-  signUp, logIn, logOutUser, onAuthChange,
-  getUserProfile, updateUserProfile, deductCredit,
-  saveReport, getUserReports
+  logOutUser, onAuthChange,
+  getUserProfile, deductCredit,
+  saveReport, getUserReports,
+  saveUserMapping, getUserMapping,
+  saveDataset
 } from '../firebase.js';
+import { normalizeDataset } from '../components/normalizer.js';
+import { renderMappingUI, attachMappingListeners } from '../components/mapping-ui.js';
+import { computeKPIs, buildAISummary } from '../components/kpi-engine.js';
+import { computeAdvancedKPIs } from '../components/advanced-kpis.js';
+import { processMultiTable, buildDataModel, joinTables } from '../components/data-model.js';
+import {
+  buildExecutiveDashboard, buildSalesDashboard,
+  buildFulfillmentDashboard, buildProductDashboard,
+  buildCustomerDashboard, buildAIInsightsPanel,
+  buildAdvancedKpiPanel
+} from '../components/dashboard-builder.js';
 
 let appState = {
   user: null,
   userProfile: null,
   reports: [],
   step: 'loading',
-  userData: {
-    name: '',
-    businessName: '',
-    phone: '',
-    city: '',
-    businessType: 'Distributor'
-  },
-  businessContext: {
-    categories: [],
-    skus: '100-500',
-    revenue: '10L-50L',
-    area: ''
-  },
   data: [],
+  normalizedData: [],
+  kpis: null,
+  advancedKPIs: null,
+  parsedTables: [],
   analytics: null,
   fileName: '',
-  authMode: 'login',
-  authError: '',
-  authLoading: false
+  isRealProcessing: false,
+  activeTab: 'executive',
+  aiInsights: null,
+  aiInsightsLoading: false,
+  mappingResult: null
 };
 
 // ===== SAMPLE DATA GENERATOR =====
@@ -154,28 +160,49 @@ function updateAppDOM() {
 
   if (appState.step === 'loading') {
     container.innerHTML = renderLoadingScreen();
-  } else if (appState.step === 'auth') {
-    container.innerHTML = renderAuthScreen();
   } else if (appState.step === 'reports') {
     container.innerHTML = renderReportsDashboard();
-  } else if (appState.step <= 3) {
+  } else if (appState.step === 3) {
     container.innerHTML = `
       <section class="section">
         <div class="container step-container">
-          ${renderProgressBar()}
           <div class="glass-card onboarding-card step-content">
-            ${appState.step === 1 ? renderStep1() : appState.step === 2 ? renderStep2() : renderStep3()}
+            ${renderStep3()}
           </div>
         </div>
       </section>
     `;
+  } else if (appState.step === 'mapping') {
+    const mr = appState.mappingResult;
+    container.innerHTML = `
+      <section class="section">
+        <div class="container step-container">
+          <div class="glass-card onboarding-card step-content">
+            ${renderMappingUI(mr.missingFields, mr.availableColumns, mr.detectedMapping)}
+          </div>
+        </div>
+      </section>
+    `;
+    attachMappingListeners(mr.availableColumns, (overrides) => {
+      const result = normalizeDataset(appState.data, overrides);
+      if (result.status === 'ok') {
+        if (appState.user) saveUserMapping(appState.user.uid, overrides).catch(console.error);
+        appState.normalizedData = result.data;
+        appState.kpis = computeKPIs(result.data);
+        appState.analytics = legacyAnalyticsFromKPIs(appState.kpis, result.data);
+        appState.step = 5;
+      } else {
+        appState.mappingResult = result;
+      }
+      updateAppDOM();
+    });
   } else if (appState.step === 4) {
     container.innerHTML = renderProcessingView();
     if (!appState.isRealProcessing) {
       simulateProcessing();
     }
   } else if (appState.step === 5) {
-    container.innerHTML = renderDashboardPreview();
+    container.innerHTML = renderNewDashboard();
   }
   attachEventListeners();
   initScrollReveal();
@@ -197,71 +224,6 @@ function renderLoadingScreen() {
   `;
 }
 
-// ===== AUTH SCREEN =====
-function renderAuthScreen() {
-  const isSignup = appState.authMode === 'signup';
-  return `
-    <section class="section" style="min-height: 80vh; display: flex; align-items: center;">
-      <div class="container" style="max-width: 480px;">
-        <div style="text-align: center; margin-bottom: var(--space-2xl);">
-          <div style="font-size: 40px; margin-bottom: var(--space-md);">💧</div>
-          <h2 class="section-title" style="font-size: var(--font-3xl); margin-bottom: var(--space-xs);">
-            ${isSignup ? 'Create your account' : 'Welcome back'}
-          </h2>
-          <p style="color: var(--text-secondary); font-size: var(--font-sm);">
-            ${isSignup ? 'Start your free trial — 10 reports included' : 'Sign in to access your dashboard'}
-          </p>
-        </div>
-
-        <div class="glass-card onboarding-card" style="padding: var(--space-2xl);">
-          ${appState.authError ? `<div style="background:#fef2f2;border:1px solid #fee2e2;color:#dc2626;padding:12px 16px;border-radius:var(--radius-sm);font-size:var(--font-sm);margin-bottom:var(--space-lg);">${appState.authError}</div>` : ''}
-          
-          ${isSignup ? `
-          <div class="form-grid">
-            <div class="form-group">
-              <label class="form-label">Full Name</label>
-              <div class="form-input-wrapper">
-                <input type="text" class="form-input" id="auth-name" placeholder="Jane Doe">
-              </div>
-            </div>
-            <div class="form-group">
-              <label class="form-label">Business Name</label>
-              <div class="form-input-wrapper">
-                <input type="text" class="form-input" id="auth-biz" placeholder="Acme Distributors">
-              </div>
-            </div>
-          </div>
-          ` : ''}
-
-          <div class="form-group">
-            <label class="form-label">Email</label>
-            <div class="form-input-wrapper">
-              <input type="email" class="form-input" id="auth-email" placeholder="you@company.com">
-            </div>
-          </div>
-
-          <div class="form-group">
-            <label class="form-label">Password</label>
-            <div class="form-input-wrapper">
-              <input type="password" class="form-input" id="auth-pass" placeholder="${isSignup ? 'Min. 6 characters' : '••••••••'}">
-            </div>
-          </div>
-
-          <button class="btn btn-primary btn-lg" id="auth-submit" style="width:100%; margin-top: var(--space-md);" ${appState.authLoading ? 'disabled' : ''}>
-            ${appState.authLoading ? 'Please wait...' : (isSignup ? 'Create Account' : 'Sign In')}
-          </button>
-
-          <p style="text-align: center; margin-top: var(--space-lg); font-size: var(--font-sm); color: var(--text-secondary);">
-            ${isSignup
-              ? 'Already have an account? <a href="#" id="auth-toggle" style="color:#7c3aed;font-weight:600;">Sign in</a>'
-              : 'Don\'t have an account? <a href="#" id="auth-toggle" style="color:#7c3aed;font-weight:600;">Create one</a>'
-            }
-          </p>
-        </div>
-      </div>
-    </section>
-  `;
-}
 
 // ===== REPORTS DASHBOARD =====
 function renderReportsDashboard() {
@@ -553,9 +515,22 @@ function simulateProcessing() {
       idx++;
     } else {
       clearInterval(int);
-      appState.analytics = runAnalytics(appState.data);
+      const result = normalizeDataset(appState.data);
+      if (result.status === 'ok') {
+        appState.normalizedData = result.data;
+        appState.kpis = computeKPIs(result.data);
+        appState.advancedKPIs = computeAdvancedKPIs(result.data, appState.kpis);
+        appState.analytics = legacyAnalyticsFromKPIs(appState.kpis, result.data);
+      } else {
+        appState.analytics = runAnalytics(appState.data);
+        appState.normalizedData = appState.data;
+        appState.kpis = computeKPIs(appState.data);
+        appState.advancedKPIs = computeAdvancedKPIs(appState.data, appState.kpis);
+      }
       setTimeout(() => {
         appState.step = 5;
+        appState.activeTab = 'executive';
+        appState.aiInsights = null;
         updateAppDOM();
       }, 500);
     }
@@ -892,54 +867,164 @@ function renderDashboardPreview() {
 }
 function renderFinalCTA() {}
 
-// ===== EVENT LISTENERS =====
-function attachEventListeners() {
-  // --- AUTH SCREEN ---
-  if (appState.step === 'auth') {
-    const btnSubmit = document.getElementById('auth-submit');
-    const btnToggle = document.getElementById('auth-toggle');
-    
-    if (btnToggle) {
-      btnToggle.addEventListener('click', (e) => {
-        e.preventDefault();
-        appState.authMode = appState.authMode === 'login' ? 'signup' : 'login';
-        appState.authError = '';
-        updateAppDOM();
-      });
-    }
+// ===== NEW MULTI-TAB DASHBOARD =====
+function renderNewDashboard() {
+  const kpis = appState.kpis;
+  const tab = appState.activeTab || 'executive';
+  const tabs = [
+    { id: 'executive', icon: '📊', label: 'Executive' },
+    { id: 'sales', icon: '💰', label: 'Sales' },
+    { id: 'fulfillment', icon: '📦', label: 'Fulfillment' },
+    { id: 'products', icon: '🏷️', label: 'Products' },
+    { id: 'customers', icon: '👥', label: 'Customers' },
+    { id: 'kpi-overview', icon: '🧩', label: 'KPI Overview' },
+    { id: 'ai', icon: '✨', label: 'AI Insights' }
+  ];
 
-    if (btnSubmit) {
-      btnSubmit.addEventListener('click', async () => {
-        const email = document.getElementById('auth-email')?.value.trim();
-        const pass = document.getElementById('auth-pass')?.value;
-        if (!email || !pass) { appState.authError = 'Please fill in all fields.'; updateAppDOM(); return; }
-
-        appState.authLoading = true;
-        appState.authError = '';
-        updateAppDOM();
-
-        try {
-          if (appState.authMode === 'signup') {
-            const name = document.getElementById('auth-name')?.value.trim() || '';
-            const biz = document.getElementById('auth-biz')?.value.trim() || '';
-            await signUp(email, pass, { name, businessName: biz });
-          } else {
-            await logIn(email, pass);
-          }
-          // onAuthChange will handle the rest
-        } catch (err) {
-          appState.authLoading = false;
-          const msg = err.code === 'auth/email-already-in-use' ? 'Email already in use. Try signing in.'
-            : err.code === 'auth/wrong-password' || err.code === 'auth/invalid-credential' ? 'Invalid email or password.'
-            : err.code === 'auth/user-not-found' ? 'No account found. Create one first.'
-            : err.code === 'auth/weak-password' ? 'Password must be at least 6 characters.'
-            : err.message || 'Something went wrong.';
-          appState.authError = msg;
-          updateAppDOM();
-        }
-      });
-    }
+  let content = '';
+  const advKPIs = appState.advancedKPIs;
+  if (kpis) {
+    if (tab === 'executive') {
+      content = buildExecutiveDashboard(kpis);
+      if (advKPIs) content += `<div class="saas-card" style="margin-top:24px;animation-delay:0.8s;"><div style="font-size:15px;font-weight:800;margin-bottom:20px;">🧩 Advanced KPI Overview</div>${buildAdvancedKpiPanel(advKPIs)}</div>`;
+    } else if (tab === 'sales') content = buildSalesDashboard(kpis);
+    else if (tab === 'fulfillment') content = buildFulfillmentDashboard(kpis);
+    else if (tab === 'products') content = buildProductDashboard(kpis);
+    else if (tab === 'customers') content = buildCustomerDashboard(kpis);
+    else if (tab === 'kpi-overview') {
+      content = `<div class="saas-card" style="animation-delay:0.1s;">
+        <div style="font-size:18px;font-weight:800;margin-bottom:6px;color:#0f172a;">🧩 All KPIs — Available & Unavailable</div>
+        <div style="font-size:13px;color:#64748b;margin-bottom:24px;">Available KPIs are shown first. Unavailable KPIs appear dimmed — upload richer data to unlock them.</div>
+        ${advKPIs ? buildAdvancedKpiPanel(advKPIs) : '<div style="color:#94a3b8;">No advanced KPIs computed yet.</div>'}</div>`;
+    } else if (tab === 'ai') content = buildAIInsightsPanel(appState.aiInsights, appState.aiInsightsLoading);
+  } else {
+    content = '<div style="text-align:center;padding:60px;color:#64748b;">No data to display</div>';
   }
+
+  const profile = appState.userProfile;
+  const dataLen = (appState.normalizedData || appState.data || []).length;
+
+  return `
+    <div class="saas-dashboard animate-fade-in">
+      <style>
+        .saas-dashboard { position:fixed;top:0;left:0;right:0;bottom:0;z-index:99999;background:#f8fafc;display:flex;font-family:'Inter',-apple-system,sans-serif;color:#0f172a;overflow:hidden; }
+        .saas-sidebar { width:240px;background:#fff;border-right:1px solid #e2e8f0;display:flex;flex-direction:column;padding:24px 16px;z-index:10; }
+        .saas-logo { display:flex;align-items:center;gap:12px;margin-bottom:32px;padding:0 4px; }
+        .saas-nav { flex:1; }
+        .saas-nav-item { display:flex;align-items:center;gap:12px;padding:11px 14px;border-radius:12px;color:#64748b;font-weight:600;font-size:13px;cursor:pointer;transition:all 0.2s;margin-bottom:3px; }
+        .saas-nav-item:hover:not(.active) { background:#f1f5f9;color:#0f172a; }
+        .saas-nav-item.active { background:#0f172a;color:#fff;box-shadow:0 4px 12px rgba(15,23,42,0.15); }
+        .saas-nav-divider { height:1px;background:#e2e8f0;margin:12px 8px; }
+        .saas-main { flex:1;display:flex;flex-direction:column;overflow-y:auto;background:linear-gradient(180deg,#f8fafc 0%,#f1f5f9 100%); }
+        .saas-header { padding:20px 36px;display:flex;justify-content:space-between;align-items:center;background:rgba(255,255,255,0.8);backdrop-filter:blur(12px);border-bottom:1px solid #e2e8f0;position:sticky;top:0;z-index:100; }
+        .saas-content { padding:28px 36px;max-width:1400px;margin:0 auto;width:100%; }
+        .saas-kpi-grid { display:grid;grid-template-columns:repeat(4,1fr);gap:20px;margin-bottom:24px; }
+        .saas-card { background:rgba(255,255,255,0.8);backdrop-filter:blur(16px);border:1px solid #e8ecf1;border-radius:18px;padding:22px;box-shadow:0 2px 16px rgba(0,0,0,0.03);transition:all 0.3s;position:relative;overflow:hidden;opacity:0;animation:slideUp 0.5s forwards; }
+        .saas-card:hover { transform:translateY(-3px);box-shadow:0 8px 24px rgba(0,0,0,0.06); }
+        .saas-card-title { font-size:11px;font-weight:700;color:#64748b;text-transform:uppercase;letter-spacing:0.5px;display:flex;justify-content:space-between;align-items:center;margin-bottom:14px; }
+        .saas-value { font-size:30px;font-weight:800;letter-spacing:-1px;color:#0f172a; }
+        .saas-main-row { display:grid;grid-template-columns:2fr 1fr;gap:24px;margin-bottom:24px; }
+        .saas-trial-box { background:#f8fafc;border:1px solid #e2e8f0;border-radius:14px;padding:14px;margin-top:auto; }
+        @keyframes slideUp { from { opacity:0;transform:translateY(16px); } to { opacity:1;transform:translateY(0); } }
+        @keyframes spin { to { transform:rotate(360deg); } }
+      </style>
+
+      <div class="saas-sidebar">
+        <div class="saas-logo">
+          <svg width="36" height="36" viewBox="0 0 48 48" fill="none"><rect width="48" height="48" rx="12" fill="#0f172a"/><path d="M14 24L24 14L34 24L24 34L14 24Z" stroke="white" stroke-width="3" stroke-linejoin="round"/></svg>
+          <div><div style="font-weight:800;font-size:15px;letter-spacing:-0.5px;color:#0f172a;">DRIPLYTICS</div><div style="font-size:10px;font-weight:700;color:#64748b;letter-spacing:1px;">FOR FMCG</div></div>
+        </div>
+        <div class="saas-nav">
+          ${tabs.map(t => `<div class="saas-nav-item ${tab === t.id ? 'active' : ''}" data-tab="${t.id}">${t.icon} ${t.label}</div>`).join('')}
+          <div class="saas-nav-divider"></div>
+          <div class="saas-nav-item" data-tab="settings">⚙️ Settings</div>
+        </div>
+        <div class="saas-trial-box">
+          <div style="display:flex;justify-content:space-between;font-size:12px;font-weight:700;margin-bottom:10px;color:#1e293b;"><span>Free Trial</span></div>
+          <div style="background:#e2e8f0;height:6px;border-radius:3px;overflow:hidden;"><div style="background:#0f172a;width:${Math.max(5, ((appState.userProfile?.trialCredits || 0) / 100) * 100)}%;height:100%;"></div></div>
+          <div style="font-size:11px;color:#64748b;margin-top:6px;">${appState.userProfile?.trialCredits || 0} credits left</div>
+        </div>
+      </div>
+
+      <div class="saas-main">
+        <div class="saas-header">
+          <div>
+            <div style="font-size:22px;font-weight:800;letter-spacing:-0.5px;color:#0f172a;">${profile?.businessName || 'Your'} Dashboard</div>
+            <div style="font-size:11px;font-weight:600;color:#64748b;text-transform:uppercase;letter-spacing:1px;">AI-POWERED INSIGHTS · ${dataLen} RECORDS</div>
+          </div>
+          <div style="display:flex;align-items:center;gap:12px;">
+            <button id="btn-done-save" style="display:inline-flex;align-items:center;gap:8px;padding:10px 22px;background:#0f172a;color:#fff;border:none;border-radius:12px;font-size:13px;font-weight:700;cursor:pointer;">✓ Save Report</button>
+            <button id="btn-back-reports" style="display:inline-flex;align-items:center;gap:6px;padding:10px 16px;background:#f1f5f9;color:#475569;border:1px solid #e2e8f0;border-radius:12px;font-size:12px;font-weight:600;cursor:pointer;">← Back</button>
+          </div>
+        </div>
+        <div class="saas-content">${content}</div>
+      </div>
+    </div>
+  `;
+}
+
+// Bridge: generate legacy analytics object from new KPIs for backward compat
+function legacyAnalyticsFromKPIs(kpis, data) {
+  const { sales, product, time } = kpis;
+  return {
+    totalRev: sales.totalSales,
+    totalQty: sales.totalQuantity,
+    topProduct: product.topProducts[0] ? { name: product.topProducts[0].name, qty: product.topProducts[0].qty, rev: product.topProducts[0].rev } : { name: 'N/A', qty: 0, rev: 0 },
+    deadStockProducts: product.lowPerformers.map(p => ({ name: p.name, qty: p.qty })),
+    avgDailySales: sales.avgDailySales,
+    monthlyRev: sales.monthSales || {},
+    sortedMonths: sales.sortedMonths || [],
+    nextWeekDemand: sales.avgDailySales * 7,
+    pList: product.allProducts
+  };
+}
+
+async function generateAIInsights() {
+  if (appState.aiInsightsLoading || !appState.kpis) return;
+  appState.aiInsightsLoading = true;
+  updateAppDOM();
+
+  try {
+    const summary = buildAISummary(appState.kpis);
+    const prompt = `Here are the computed KPIs for an FMCG distributor's sales data:
+${JSON.stringify(summary, null, 2)}
+
+Provide exactly 4 actionable business insights. Return a JSON array where each element has: title, desc (2-3 sentences), icon (emoji), color (green/red/teal).`;
+
+    const res = await fetch('/cerebras/v1/chat/completions', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'Authorization': `Bearer ${import.meta.env.VITE_CEREBRAS_API_KEY}`
+      },
+      body: JSON.stringify({
+        model: 'llama3.1-8b',
+        messages: [
+          { role: 'system', content: 'You are an expert FMCG Business Analyst. Output ONLY valid JSON. No markdown.' },
+          { role: 'user', content: prompt }
+        ],
+        stream: false,
+        response_format: { type: 'json_object' }
+      })
+    });
+    const data = await res.json();
+    let parsed = JSON.parse(data.choices[0].message.content);
+    // Handle if response is wrapped in an object
+    if (parsed && !Array.isArray(parsed)) {
+      parsed = Object.values(parsed).flat().filter(v => v && typeof v === 'object' && v.title);
+    }
+    appState.aiInsights = parsed;
+  } catch (err) {
+    console.error('AI insights error:', err);
+    appState.aiInsights = [{ title: 'Error', desc: 'Could not generate insights. Please try again.', icon: '⚠️', color: 'red' }];
+  }
+
+  appState.aiInsightsLoading = false;
+  updateAppDOM();
+}
+
+
+function attachEventListeners() {
 
   // --- REPORTS DASHBOARD ---
   if (appState.step === 'reports') {
@@ -971,6 +1056,17 @@ function attachEventListeners() {
           appState.analytics = r.analytics;
           appState.data = r.rawData || [];
           appState.fileName = r.fileName || 'Report';
+          // Compute KPIs from saved data
+          const result = normalizeDataset(appState.data);
+          if (result.status === 'ok') {
+            appState.normalizedData = result.data;
+            appState.kpis = computeKPIs(result.data);
+          } else {
+            appState.normalizedData = appState.data;
+            appState.kpis = computeKPIs(appState.data);
+          }
+          appState.activeTab = 'executive';
+          appState.aiInsights = null;
           appState.step = 5;
           updateAppDOM();
         });
@@ -1015,87 +1111,32 @@ function attachEventListeners() {
         updateAppDOM();
       });
     }
-  }
 
-  // --- STEP 1 ---
-  if (appState.step === 1) {
-    const btnNext1 = document.getElementById('btn-next-1');
-    if (btnNext1) {
-      btnNext1.addEventListener('click', async () => {
-        const name = document.getElementById('inp-name').value.trim();
-        const biz = document.getElementById('inp-biz').value.trim();
-        const phone = document.getElementById('inp-phone').value.trim();
-        const city = document.getElementById('inp-city').value.trim();
-        const businessType = document.getElementById('inp-type').value;
-        
-        if (!name || !biz || !phone || !city) {
-          alert("Please fill in all details before proceeding.");
+    // Dashboard tab navigation
+    document.querySelectorAll('.saas-nav-item[data-tab]').forEach(item => {
+      item.addEventListener('click', () => {
+        const tab = item.dataset.tab;
+        if (tab === 'settings') {
+          window.location.hash = '#/settings';
           return;
         }
-
-        appState.userData.name = name;
-        appState.userData.businessName = biz;
-        appState.userData.phone = phone;
-        appState.userData.city = city;
-        appState.userData.businessType = businessType;
-
-        // Save userData to Firebase
-        if (appState.user) {
-          try {
-            await updateUserProfile(appState.user.uid, {
-              name, businessName: biz, phone, city, businessType
-            });
-          } catch (e) {
-            console.error('Error saving user details:', e);
-          }
+        appState.activeTab = tab;
+        // Auto-trigger AI on first visit
+        if (tab === 'ai' && !appState.aiInsights && !appState.aiInsightsLoading) {
+          generateAIInsights();
+          return;
         }
-
-        appState.step = 2;
         updateAppDOM();
       });
+    });
+
+    // AI generate button (inside AI tab)
+    const btnGenAI = document.getElementById('btn-generate-ai');
+    if (btnGenAI) {
+      btnGenAI.addEventListener('click', () => generateAIInsights());
     }
   }
 
-  if (appState.step === 2) {
-    const btnBack2 = document.getElementById('btn-back-2');
-    const btnNext2 = document.getElementById('btn-next-2');
-    if (btnBack2) btnBack2.addEventListener('click', () => { appState.step = 1; updateAppDOM(); });
-    if (btnNext2) {
-      btnNext2.addEventListener('click', async () => {
-        const cats = document.getElementById('inp-cats').value.trim();
-        const area = document.getElementById('inp-area').value.trim();
-        
-        if (!cats || !area) {
-          alert("Please fill out your FMCG Categories and Distribution Area.");
-          return;
-        }
-
-        appState.businessContext.categories = cats.split(',').map(s=>s.trim()).filter(Boolean);
-        appState.businessContext.skus = document.getElementById('inp-skus').value;
-        appState.businessContext.revenue = document.getElementById('inp-rev').value;
-        appState.businessContext.area = area;
-
-        // Save businessContext to Firebase
-        if (appState.user) {
-          try {
-            await updateUserProfile(appState.user.uid, {
-              businessContext: {
-                categories: appState.businessContext.categories,
-                skus: appState.businessContext.skus,
-                revenue: appState.businessContext.revenue,
-                area: appState.businessContext.area
-              }
-            });
-          } catch (e) {
-            console.error('Error saving business context:', e);
-          }
-        }
-
-        appState.step = 3;
-        updateAppDOM();
-      });
-    }
-  }
 
   if (appState.step === 3) {
     const btnBack3 = document.getElementById('btn-back-3');
@@ -1219,90 +1260,52 @@ Format exactly like this:
             if (finalData.length === 0) throw new Error('Data is empty after processing.');
             
             appState.data = finalData;
-            
-            // 3. Run Analytics
-            updateProcessingStatus('ps-3', 'Analyzing sales trends...');
-            appState.analytics = runAnalytics(finalData);
+            appState.parsedTables = parsedFiles;
 
-            // 4. Ask Cerebras AI for Insights
-            updateProcessingStatus('ps-4', 'Generating AI Insights via Cerebras AI...');
-            
-            const summary = {
-              totalRev: appState.analytics.totalRev,
-              totalQty: appState.analytics.totalQty,
-              topProduct: appState.analytics.topProduct,
-              deadStock: appState.analytics.deadStockProducts,
-              avgDailySales: appState.analytics.avgDailySales,
-              nextWeekDemand: appState.analytics.nextWeekDemand
-            };
+            // 3. Normalize + Compute KPIs (multi-table aware)
+            updateProcessingStatus('ps-3', 'Normalizing & analyzing data...');
+            const normResult = parsedFiles.length > 1
+              ? processMultiTable(parsedFiles)
+              : normalizeDataset(finalData);
 
-            const systemInsight = "You are an expert FMCG Business Analyst. Output ONLY a valid JSON object matching the requested schema exactly. Do NOT use markdown. Do NOT swap keys and values.";
-            const insightPrompt = `I have analyzed my sales data and here is the summary:
-${JSON.stringify(summary, null, 2)}
-
-Provide exactly 3 business insights. Return a JSON object formatted EXACTLY like this example, filling in the 'desc' fields with your insights:
-{
-  "topPerformer": {
-    "title": "Top Performer",
-    "desc": "Your 2 sentence insight here.",
-    "btn": "Stock Up →",
-    "icon": "📈",
-    "color": "green"
-  },
-  "deadStock": {
-    "title": "Dead Stock Alert",
-    "desc": "Your 2 sentence warning here.",
-    "btn": "Review SKUs →",
-    "icon": "⚠️",
-    "color": "red"
-  },
-  "forecast": {
-    "title": "7-Day Demand Forecast",
-    "desc": "Your 2 sentence forecast here.",
-    "btn": "Plan Inventory →",
-    "icon": "🔮",
-    "color": "teal"
-  }
-}`;
-
-            const insightRes = await fetch('/cerebras/v1/chat/completions', {
-              method: 'POST',
-              headers: { 
-                'Content-Type': 'application/json',
-                'Authorization': `Bearer ${import.meta.env.VITE_CEREBRAS_API_KEY}`
-              },
-              body: JSON.stringify({ 
-                model: 'llama3.1-8b', 
-                messages: [
-                  { role: 'system', content: systemInsight },
-                  { role: 'user', content: insightPrompt }
-                ], 
-                stream: false, 
-                response_format: { type: 'json_object' } 
-              })
-            });
-            const insightData = await insightRes.json();
-            console.log('Raw Cerebras Insights Output:', insightData);
-            try {
-              let parsed = JSON.parse(insightData.choices[0].message.content);
-              
-              // Validate the output hasn't swapped keys or omitted important fields
-              const isValid = Object.values(parsed).every(val => val && typeof val === 'object' && val.title && val.desc);
-              
-              if (isValid) {
-                appState.analytics.aiInsights = parsed;
-                console.log('Cerebras Insights:', appState.analytics.aiInsights);
-              } else {
-                console.warn('Cerebras output invalid format, falling back to defaults.', parsed);
-                appState.analytics.aiInsights = null;
+            if (normResult.status === 'ok') {
+              appState.normalizedData = normResult.data;
+              appState.kpis = computeKPIs(normResult.data);
+              appState.advancedKPIs = computeAdvancedKPIs(normResult.data, appState.kpis);
+              appState.analytics = legacyAnalyticsFromKPIs(appState.kpis, normResult.data);
+              if (appState.user && normResult.mapping) {
+                saveUserMapping(appState.user.uid, normResult.mapping).catch(console.error);
               }
-            } catch (e) {
-              console.error('Failed to parse Cerebras Insights Output:', e);
-              appState.analytics.aiInsights = null;
+            } else if (normResult.status === 'needs_mapping') {
+              appState.mappingResult = normResult;
+              appState.isRealProcessing = false;
+              appState.step = 'mapping';
+              updateAppDOM();
+              return;
+            } else {
+              appState.analytics = runAnalytics(finalData);
+              appState.normalizedData = finalData;
+              appState.kpis = computeKPIs(finalData);
+              appState.advancedKPIs = computeAdvancedKPIs(finalData, appState.kpis);
+            }
+
+            // 4. Auto-save dataset to Firestore by filename
+            updateProcessingStatus('ps-4', 'Saving to cloud...');
+            if (appState.user) {
+              saveDataset(appState.user.uid, appState.fileName || 'Untitled', {
+                fileName: appState.fileName,
+                normalizedData: appState.normalizedData,
+                kpis: appState.kpis,
+                advancedKPIs: appState.advancedKPIs,
+                mapping: normResult.mapping || {},
+                tables: parsedFiles.map(f => ({ name: f.name }))
+              }).catch(console.error);
             }
 
             appState.isRealProcessing = false;
             appState.step = 5;
+            appState.activeTab = 'executive';
+            appState.aiInsights = null;
             updateAppDOM();
             
           } catch (error) {
@@ -1376,54 +1379,36 @@ export function renderTrial() {
 }
 
 export function initTrial() {
+  // Route Protection: Show loading while checking auth
   appState.step = 'loading';
   updateAppDOM();
 
   onAuthChange(async (user) => {
-    if (user) {
-      appState.user = user;
-      try {
-        appState.userProfile = await getUserProfile(user.uid);
-        appState.reports = await getUserReports(user.uid);
-      } catch(e) {
-        console.error('Error loading user data:', e);
-        appState.userProfile = { trialCredits: 10 };
-        appState.reports = [];
-      }
-      // Pre-fill userData from profile
-      if (appState.userProfile) {
-        appState.userData.name = appState.userProfile.name || '';
-        appState.userData.businessName = appState.userProfile.businessName || '';
-        appState.userData.phone = appState.userProfile.phone || '';
-        appState.userData.city = appState.userProfile.city || '';
-        appState.userData.businessType = appState.userProfile.businessType || 'Distributor';
-
-        // Pre-fill businessContext from profile
-        if (appState.userProfile.businessContext) {
-          appState.businessContext.categories = appState.userProfile.businessContext.categories || [];
-          appState.businessContext.skus = appState.userProfile.businessContext.skus || '100-500';
-          appState.businessContext.revenue = appState.userProfile.businessContext.revenue || '10L-50L';
-          appState.businessContext.area = appState.userProfile.businessContext.area || '';
-        }
-      }
-
-      // Determine which step to show
-      if (appState.reports.length > 0) {
-        // Returning user with reports → show reports dashboard
-        appState.step = 'reports';
-      } else if (appState.userProfile?.businessContext?.area) {
-        // Login user with business info already saved → skip to data input
-        appState.step = 3;
-      } else {
-        // New signup user (no business context yet) → start at step 1
-        appState.step = 1;
-      }
-    } else {
-      appState.user = null;
-      appState.userProfile = null;
-      appState.reports = [];
-      appState.step = 'auth';
+    if (!user) {
+      // Not logged in — redirect to auth page
+      window.location.hash = '#/auth';
+      return;
     }
+
+    // User is authenticated
+    appState.user = user;
+    try {
+      appState.userProfile = await getUserProfile(user.uid);
+      appState.reports = await getUserReports(user.uid);
+    } catch (e) {
+      console.error('Error loading user data:', e);
+      appState.userProfile = { trialCredits: 100 };
+      appState.reports = [];
+    }
+
+    // Returning user with reports → show reports dashboard
+    // New or fresh user → go straight to data upload (step 3)
+    if (appState.reports.length > 0) {
+      appState.step = 'reports';
+    } else {
+      appState.step = 3;
+    }
+
     updateAppDOM();
   });
 }
